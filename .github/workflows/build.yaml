@@ -23,7 +23,7 @@ jobs:
     - name: Clone bundler
       uses: actions/checkout@v6
       with:
-        repository: 7GrandDadPGN/VapeBundler
+        repository: nozory/VapeBundler
         path: "./VapeBundler"
 
     - name: Copy bundler configuration
