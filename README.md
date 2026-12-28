@@ -23,8 +23,8 @@
 loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/NewMainScript.lua", true))()
 ```
 
-## Ragdoll Soccer - Silent Kick + Long Reach
-Loads Vape and the `Silent Kick` and `Long Reach` modules on every Ragdoll Soccer place:
+## Ragdoll Soccer - Silent Kick + Long Reach + Auto Steal
+Loads Vape and the `Silent Kick`, `Long Reach` and `Auto Steal` modules on every Ragdoll Soccer place:
 `106931373443671` (main), `76989843787467` (8v8), `134415766792804` (private servers),
 `70593266696746` (TESTING RDS), `72650430465932` (TESTING RDS 8v8), `117282521899372` (TESTING RDS private server pass).
 ```luau
@@ -32,10 +32,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/V
 ```
 - `Silent Kick` (Combat): aim-assisted kick families with preview and tolerance slider.
 - `Long Reach` (Combat): grabs a free ball from further away, slider `Alcance` 2–12 studs (default 6). Temporarily raises the game's client pickup reach while the ball is free and in range, and restores the live default as soon as it is claimed or out of range.
+- `Auto Steal` (Combat): steals an opponent-held ball with the poke/knock (never the tackle), slider `Alcance` 8-16 studs (default 16; the server refuses knocks past ~17 studs). Never moves or turns your character: when the opponent-held ball enters range (and your poke is off cooldown), it fires `MannequinPoke`, briefly scales the limb hitbox just enough for the current gap, and clamps the knock speed to the native poke cap (`Rules.Poke.MaxSpeed`, 26) for the contact window so a sprint-carried ball is not launched at the 90 studs/s server limit; both values restore immediately after.
 
 Module sources:
 - `src/games/universal - base/Combat/SilentKick.lua`
 - `src/games/universal - base/Combat/LongReach.lua`
+- `src/games/universal - base/Combat/AutoSteal.lua`
 
 ## Possible Issues
 Half of the time its usually the scripting utility at fault, please make sure the utility meets certain quality standards such as.

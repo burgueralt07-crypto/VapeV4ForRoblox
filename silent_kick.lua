@@ -1,12 +1,13 @@
 --[[
-	Ragdoll Soccer - Silent Kick + Long Reach loader
+	Ragdoll Soccer - Silent Kick + Long Reach + Auto Steal loader
 	https://github.com/burgueralt07-crypto/VapeV4ForRoblox
 
 	Usage:
 		loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/silent_kick.lua", true))()
 
-	Loads Vape V4 if needed, then registers and enables the Silent Kick and
-	Long Reach modules on every Ragdoll Soccer place (Ragdoll Athletics group 305006599).
+	Loads Vape V4 if needed, then registers and enables the Silent Kick,
+	Long Reach and Auto Steal modules on every Ragdoll Soccer place
+	(Ragdoll Athletics group 305006599).
 ]]
 
 local RAGDOLL_PLACES = {
@@ -27,7 +28,8 @@ local VAPE_URL = REPO_RAW .. 'NewMainScript.lua'
 local MODULE_BASE = REPO_RAW .. 'src/games/universal%20-%20base/Combat/'
 local MODULES = {
 	{ Name = 'Silent Kick', URL = MODULE_BASE .. 'SilentKick.lua' },
-	{ Name = 'Long Reach', URL = MODULE_BASE .. 'LongReach.lua' }
+	{ Name = 'Long Reach', URL = MODULE_BASE .. 'LongReach.lua' },
+	{ Name = 'Auto Steal', URL = MODULE_BASE .. 'AutoSteal.lua' }
 }
 
 local function notify(message)
