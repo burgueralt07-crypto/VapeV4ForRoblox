@@ -23,6 +23,15 @@
 loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/NewMainScript.lua", true))()
 ```
 
+## Ragdoll Soccer - Silent Kick
+Loads Vape and the `Silent Kick` module on every Ragdoll Soccer place:
+`106931373443671` (main), `76989843787467` (8v8), `134415766792804` (private servers),
+`70593266696746` (TESTING RDS), `72650430465932` (TESTING RDS 8v8), `117282521899372` (TESTING RDS private server pass).
+```luau
+loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/silent_kick.lua", true))()
+```
+Module source: `src/games/universal - base/Combat/SilentKick.lua`.
+
 ## Possible Issues
 Half of the time its usually the scripting utility at fault, please make sure the utility meets certain quality standards such as.
 1. Supporting file functions & the debug library.
