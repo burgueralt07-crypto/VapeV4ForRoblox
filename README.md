@@ -23,14 +23,19 @@
 loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/NewMainScript.lua", true))()
 ```
 
-## Ragdoll Soccer - Silent Kick
-Loads Vape and the `Silent Kick` module on every Ragdoll Soccer place:
+## Ragdoll Soccer - Silent Kick + Long Reach
+Loads Vape and the `Silent Kick` and `Long Reach` modules on every Ragdoll Soccer place:
 `106931373443671` (main), `76989843787467` (8v8), `134415766792804` (private servers),
 `70593266696746` (TESTING RDS), `72650430465932` (TESTING RDS 8v8), `117282521899372` (TESTING RDS private server pass).
 ```luau
 loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/silent_kick.lua", true))()
 ```
-Module source: `src/games/universal - base/Combat/SilentKick.lua`.
+- `Silent Kick` (Combat): aim-assisted kick families with preview and tolerance slider.
+- `Long Reach` (Combat): grabs a free ball from further away, slider `Alcance` 2–12 studs (default 6). Temporarily raises the game's client pickup reach while the ball is free and in range, and restores the live default as soon as it is claimed or out of range.
+
+Module sources:
+- `src/games/universal - base/Combat/SilentKick.lua`
+- `src/games/universal - base/Combat/LongReach.lua`
 
 ## Possible Issues
 Half of the time its usually the scripting utility at fault, please make sure the utility meets certain quality standards such as.
