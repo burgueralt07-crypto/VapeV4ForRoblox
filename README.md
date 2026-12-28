@@ -30,7 +30,7 @@ Loads Vape and the `Silent Kick`, `Long Reach` and `Auto Steal` modules on every
 ```luau
 loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/silent_kick.lua", true))()
 ```
-- `Silent Kick` (Combat): aim-assisted kick families with preview and tolerance slider.
+- `Silent Kick` (Combat): aim-assisted kick families with preview and tolerance slider. Simulates the solved shot against the goal frame capsules (posts, crossbar and corners) and mouth crossing; when the extreme corner has no angle (e.g. right flank aiming at the near corner), it pulls the target inward on the same side you are aiming at until the shot enters, keeping the curve toward that side.
 - `Long Reach` (Combat): grabs a free ball from further away, slider `Alcance` 2–12 studs (default 6). Temporarily raises the game's client pickup reach while the ball is free and in range, and restores the live default as soon as it is claimed or out of range.
 - `Auto Steal` (Combat): steals an opponent-held ball with the poke/knock (never the tackle), slider `Alcance` 8-16 studs (default 16; the server refuses knocks past ~17 studs). Never moves or turns your character: when the opponent-held ball enters range (and your poke is off cooldown), it fires `MannequinPoke`, briefly scales the limb hitbox just enough for the current gap, and clamps the knock speed to the native poke cap (`Rules.Poke.MaxSpeed`, 26) for the contact window so a sprint-carried ball is not launched at the 90 studs/s server limit; both values restore immediately after.
 

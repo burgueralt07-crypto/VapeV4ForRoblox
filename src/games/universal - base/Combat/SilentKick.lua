@@ -31,6 +31,21 @@ run(function()
 	-- Server clamps spin to Rules.Server.MaxSpin (75). 60 sits under the clamp
 	-- and gives a clear banana without swinging the launch angle too far.
 	local CURVE_SPIN = 60
+	-- Target picker: a solved shot only counts when the simulated flight clears
+	-- the goal frame capsules (posts/crossbar) and the ball crosses the goal
+	-- line inside the mouth with margin. When the aimed corner has no angle
+	-- (tight flank), the picker walks inward on the same side until it does.
+	local FRAME_CLEARANCE = 0.15
+	local CROSS_Z_MARGIN = 0.6
+	local CROSS_TOP_MARGIN = 0.6
+	local SHOT_SIM_TIME = 4
+	-- Target the ball center one stud past the line: GoalLine scores when the
+	-- trailing edge (center at line + radius) crosses, so aiming deeper keeps
+	-- steep flank shots from drifting outside the mouth on the way in.
+	local TARGET_X = 1.0
+	local TARGET_CACHE_LIMIT = 512
+	local target_cache = {}
+	local target_cache_count = 0
 
 	local cached = {}
 	local pending
@@ -66,6 +81,10 @@ run(function()
 		params = nil,
 		goals = nil,
 		goals_at = 0,
+		goal_key = nil,
+		goal_segs = nil,
+		ball_pos = nil,
+		target_clearance = nil,
 		server_offset = 0
 	}
 
@@ -210,6 +229,72 @@ run(function()
 		return nil
 	end
 
+	-- Snapshot the goal frame capsules (posts/crossbar/corner pieces) that the
+	-- game's ball physics (BallSim / FrameContact) uses. Read on the main
+	-- thread; the picker only walks the copied plain tables afterwards.
+	local function resolve_goal_frame_sets()
+		if cached.goal_frame_sets ~= nil then
+			return cached.goal_frame_sets or nil
+		end
+		local ok, sets = pcall(function()
+			local shared = replicatedStorage:FindFirstChild('Shared')
+			local game_shared = shared and shared:FindFirstChild('Game')
+			local ballsim = game_shared and game_shared:FindFirstChild('BallSim')
+			local world_mod = ballsim and ballsim:FindFirstChild('World')
+			if not world_mod then
+				return nil
+			end
+			local ok_req, world_lib = pcall(require, world_mod)
+			if not (ok_req and type(world_lib) == 'table' and type(world_lib.get) == 'function') then
+				return nil
+			end
+			local ok_get, world = pcall(world_lib.get)
+			if not (ok_get and type(world) == 'table' and type(world.frames) == 'table') then
+				return nil
+			end
+			local out = {}
+			for _, frame in ipairs(world.frames) do
+				local segs = frame.segs
+				if type(segs) == 'table' and #segs > 0 and typeof(frame.lo) == 'Vector3' and typeof(frame.hi) == 'Vector3' then
+					local copy = {}
+					for _, seg in ipairs(segs) do
+						if typeof(seg.a) == 'Vector3' and typeof(seg.ab) == 'Vector3' and type(seg.len2) == 'number' and type(seg.r) == 'number' then
+							copy[#copy + 1] = { a = seg.a, ab = seg.ab, len2 = seg.len2, r = seg.r }
+						end
+					end
+					if #copy > 0 then
+						out[#out + 1] = { segs = copy, lo = frame.lo, hi = frame.hi }
+					end
+				end
+			end
+			return out
+		end)
+		if ok and type(sets) == 'table' and #sets > 0 then
+			cached.goal_frame_sets = sets
+			return sets
+		end
+		cached.goal_frame_sets = false
+		return nil
+	end
+
+	local function goal_frame_segs(goal)
+		local sets = resolve_goal_frame_sets()
+		if not (sets and goal) then
+			return nil
+		end
+		local merged
+		for _, set in ipairs(sets) do
+			if goal.lineX >= set.lo.X - 1.5 and goal.lineX <= set.hi.X + 1.5
+				and goal.z >= set.lo.Z - 1 and goal.z <= set.hi.Z + 1 then
+				merged = merged or {}
+				for _, seg in ipairs(set.segs) do
+					merged[#merged + 1] = seg
+				end
+			end
+		end
+		return merged
+	end
+
 	local function ground_y(pos)
 		local bv = resolve_ballview()
 		if bv and type(bv.groundBallY) == 'function' then
@@ -303,32 +388,88 @@ run(function()
 		return best_z
 	end
 
-	local function build_target(goal, attack_side, team)
+	local function speed_cap(rules, family)
+		local top = family.speed[2]
+		if family.shotSpeed and family.shotSpeed[2] > top then
+			top = family.shotSpeed[2]
+		end
+		return top * 1.08 * (family.header and 1 or 1.05)
+	end
+
+	local function shot_speed(family, use_max, orig_speed)
+		local cap = speed_cap(cached.rules, family)
+		local speed = cap - 0.1
+		if not use_max then
+			local wanted = type(orig_speed) == 'number' and orig_speed or cap
+			local floor = family.speed[1]
+			if wanted < floor then
+				wanted = floor
+			end
+			if wanted < cap then
+				speed = wanted
+			end
+		end
+		return speed
+	end
+
+	local function spin_for(is_header, attack_side, side)
+		if is_header then
+			return 0
+		end
+		if CurveOption and not CurveOption.Enabled then
+			return 0
+		end
+		if not side or side == 0 or not attack_side then
+			return 0
+		end
+		return -side * attack_side * CURVE_SPIN
+	end
+
+	-- Pure (no Instance calls): safe inside the __namecall wrapper.
+	-- spinY about +Y bends the ball toward the corner side cached in runtime.
+	local function curve_spin(is_header, side_override)
+		local side = side_override
+		if side == nil then
+			side = runtime.curve_side
+		end
+		return spin_for(is_header, runtime.attack_side, side)
+	end
+
+	local function make_target(goal, side, lateral, y)
+		local z = goal.z
+		if side and side ~= 0 and type(lateral) == 'number' and lateral > 0.01 then
+			z = goal.z + side * lateral
+		end
+		return Vector3.new(goal.lineX + goal.side * TARGET_X, y, z)
+	end
+
+	local function target_pref(goal, attack_side, team)
 		local half_width = goal.halfWidth or 19.7
 		local height = goal.height or 13.15
-		local gtop = ground_top
+		local gtop = runtime.ground_top or ground_top
 		local mode = AimMode and AimMode.Value or 'Auto'
 		-- Tight corner inset: ball center 1.2 studs inside the post (radius 0.84).
 		local inset = math.min(1.2, half_width * 0.2)
+		local offset_z = math.max(half_width - inset, 0.5)
 		local low_y = gtop + 2.5
 		local high_y = gtop + math.max(height - 1.8, 4.5)
 		if high_y < low_y + 1 then
 			high_y = low_y + 1
 		end
-		local offset_z = math.max(half_width - inset, 0.5)
-		local base_x = goal.lineX + goal.side * 0.6
+		local low_cursor_y = gtop + 1.3
+		local center_low_y = gtop + math.min(5.4, math.max(height * 0.4, 3))
 		local preview_side = runtime.preview_side
 		local preview_active = runtime.preview_on_goal and preview_side ~= nil and type(runtime.preview_aim_y) == 'number'
-		local low_cursor_y = gtop + 1.3
-		local z
+		local side
+		local lateral
 		local y
 		if preview_active then
 			-- Aimed through the preview line: lateral follows where the aim
 			-- crosses the goal line (outside the central 35% corridor ->
 			-- perfect tight corner at the post; inside -> half-corner), height
 			-- follows the aimed crossing height (Auto).
-			local lateral = runtime.preview_mid and offset_z * 0.5 or offset_z
-			z = goal.z + preview_side * lateral
+			lateral = runtime.preview_mid and offset_z * 0.5 or offset_z
+			side = preview_side >= 0 and 1 or -1
 			if mode == 'Top Corner' then
 				y = high_y
 			elseif mode == 'Bottom Corner' then
@@ -337,8 +478,9 @@ run(function()
 				y = math.clamp(runtime.preview_aim_y, low_cursor_y, high_y)
 			end
 		elseif mode == 'Center' then
-			z = goal.z
-			y = gtop + math.min(5.4, math.max(height * 0.4, 3))
+			side = 0
+			lateral = 0
+			y = center_low_y
 		else
 			local side_z
 			if mode == 'Left' then
@@ -353,66 +495,321 @@ run(function()
 					side_z = attack_side
 				end
 			end
-			z = goal.z + side_z * offset_z
-			if mode == 'Top Corner' then
-				y = high_y
+			side = side_z >= 0 and 1 or -1
+			lateral = offset_z
+			y = mode == 'Top Corner' and high_y or low_y
+		end
+		return {
+			side = side,
+			lateral = lateral,
+			y = y,
+			offset_z = offset_z,
+			half_z = offset_z * 0.5,
+			low_y = low_y,
+			high_y = high_y,
+			low_cursor_y = low_cursor_y,
+			center_low_y = center_low_y,
+			center_y = math.clamp(y, low_cursor_y, high_y)
+		}
+	end
+
+	local function build_target(goal, attack_side, team)
+		local pref = target_pref(goal, attack_side, team)
+		return make_target(goal, pref.side, pref.lateral, pref.y)
+	end
+
+	local function build_candidates(goal, pref)
+		local list = {}
+		local seen = {}
+		local function add(side, lateral, y)
+			if type(y) ~= 'number' or y ~= y or type(lateral) ~= 'number' or lateral ~= lateral then
+				return
+			end
+			if side == 0 or lateral <= 0.01 then
+				side = 0
+				lateral = 0
 			else
-				y = low_y
+				side = side >= 0 and 1 or -1
+			end
+			if y < pref.low_cursor_y then
+				y = pref.low_cursor_y
+			end
+			if y > pref.high_y then
+				y = pref.high_y
+			end
+			local key = string.format('%d|%.2f|%.2f', side, lateral, y)
+			if seen[key] then
+				return
+			end
+			seen[key] = true
+			list[#list + 1] = { side = side, lateral = lateral, y = y }
+		end
+		local side = pref.side
+		local lane = pref.lateral
+		local y = pref.y
+		if side == 0 then
+			add(0, 0, y)
+			add(0, 0, pref.center_low_y)
+			return list
+		end
+		-- Stay on the side the player is aiming at. When the extreme corner
+		-- has no angle (tight flank), walk inward along that same side toward
+		-- the center until the shot clears the post and enters the mouth;
+		-- never switch to the opposite side.
+		local function add_lane(lane_y)
+			local tight = pref.offset_z
+			local half = math.max(pref.half_z, 0.5)
+			local steps = {
+				lane,
+				math.max(lane - 0.8, 0.5),
+				lane * 0.78,
+				lane * 0.62,
+				math.min(lane * 0.5, half),
+				lane * 0.38,
+				lane * 0.25,
+				math.max(lane * 0.12, 0.5)
+			}
+			for i = 1, #steps do
+				add(side, steps[i], lane_y)
+			end
+			if tight < lane then
+				add(side, tight, lane_y)
 			end
 		end
-		return Vector3.new(base_x, y, z)
+		add_lane(y)
+		if y > pref.low_y + 0.25 then
+			add_lane(pref.low_y)
+		end
+		return list
+	end
+
+	local function frame_gap(segs, pos)
+		local best = math.huge
+		for i = 1, #segs do
+			local seg = segs[i]
+			local t = 0
+			if seg.len2 > 0 then
+				t = math.clamp((pos - seg.a):Dot(seg.ab) / seg.len2, 0, 1)
+			end
+			local d = (pos - (seg.a + seg.ab * t)).Magnitude - seg.r
+			if d < best then
+				best = d
+			end
+		end
+		return best
+	end
+
+	-- Pure (no Instance calls): safe inside the __namecall wrapper.
+	-- Solve one candidate and simulate its flight: valid only when it clears
+	-- the goal frame capsules and crosses the goal line inside the mouth.
+	local function evaluate_candidate(from, target, side, speed, family, goal, attack_side)
+		local flight = cached.flight
+		local params = runtime.params
+		if not (flight and params and goal) then
+			return false, nil
+		end
+		local is_header = family ~= nil and family.header == true
+		local min_launch = (family and family.minLaunch) or MIN_ELEV
+		local spin_y = spin_for(is_header, attack_side, side)
+		local ok, vel, spin = pcall(flight.solve, from, target, speed, spin_y, 0, params, runtime.gy, MAX_ELEV, min_launch)
+		if not ok or typeof(vel) ~= 'Vector3' or typeof(spin) ~= 'Vector3' then
+			return false, nil
+		end
+		if vel.X ~= vel.X or vel.Y ~= vel.Y or vel.Z ~= vel.Z or vel.Magnitude < 1 or vel.Magnitude > 5000 then
+			return false, nil
+		end
+		-- Bound the simulation to just past the target so each candidate costs
+		-- a few dozen steps instead of the full SHOT_SIM_TIME trail.
+		local flat_x = target.X - from.X
+		local flat_z = target.Z - from.Z
+		local flat_dist = math.sqrt(flat_x * flat_x + flat_z * flat_z)
+		local bound
+		if flat_dist > 0.001 then
+			bound = {
+				from = from,
+				dir = Vector3.new(flat_x / flat_dist, 0, flat_z / flat_dist),
+				dist = flat_dist + 0.8
+			}
+		end
+		local oks, sim = pcall(flight.simulate, from, vel, spin, 0, params, runtime.gy, SHOT_SIM_TIME, bound)
+		if not oks or type(sim) ~= 'table' or type(sim.pos) ~= 'table' then
+			return false, nil
+		end
+		local count = sim.n or #sim.pos
+		local line_x = goal.lineX
+		local goal_side = goal.side
+		local half_width = goal.halfWidth or 19.7
+		local height = goal.height or 13.15
+		local ground = runtime.ground_top or 0
+		local required = BALL_RADIUS + FRAME_CLEARANCE
+		local segs = runtime.goal_segs
+		local prev = sim.pos[1]
+		if typeof(prev) ~= 'Vector3' then
+			return false, nil
+		end
+		local clearance = math.huge
+		local function check_frame(pos)
+			if not segs then
+				return true
+			end
+			local rel_x = (pos.X - line_x) * goal_side
+			if rel_x <= -2 or rel_x >= 2 then
+				return true
+			end
+			local gap = frame_gap(segs, pos)
+			if gap < clearance then
+				clearance = gap
+			end
+			return gap >= required
+		end
+		for i = 2, count do
+			local point = sim.pos[i]
+			if typeof(point) == 'Vector3' then
+				if not check_frame(point) then
+					return false, nil
+				end
+				local mid = (prev + point) * 0.5
+				if not check_frame(mid) then
+					return false, nil
+				end
+				local d0 = (prev.X - line_x) * goal_side - BALL_RADIUS
+				local d1 = (point.X - line_x) * goal_side - BALL_RADIUS
+				if d0 <= 0 and d1 > 0 then
+					local u = math.clamp(d0 / (d0 - d1), 0, 1)
+					local cross = prev:Lerp(point, u)
+					local rel_z = cross.Z - goal.z
+					local rel_y = cross.Y - ground
+					if math.abs(rel_z) > half_width - CROSS_Z_MARGIN then
+						return false, nil
+					end
+					if rel_y > height - CROSS_TOP_MARGIN or rel_y < BALL_RADIUS * 0.5 then
+						return false, nil
+					end
+					if not check_frame(cross) then
+						return false, nil
+					end
+					return true, { clearance = clearance, rel_z = rel_z, rel_y = rel_y, vel = vel, spin = spin }
+				end
+				prev = point
+			end
+		end
+		return false, nil
+	end
+
+	local function target_cache_key(from, speed, family, pref, goal, attack_side)
+		local header = family ~= nil and family.header == true
+		local min_launch = (family and family.minLaunch) or MIN_ELEV
+		local curve_on = (CurveOption == nil or CurveOption.Enabled) and 1 or 0
+		local gtop = runtime.ground_top or 0
+		return table.concat({
+			math.floor(from.X * 3 + 0.5),
+			math.floor(from.Y * 3 + 0.5),
+			math.floor(from.Z * 3 + 0.5),
+			math.floor(speed * 0.15 + 0.5),
+			pref.side,
+			math.floor(pref.lateral * 10 + 0.5),
+			math.floor(pref.y * 5 + 0.5),
+			math.floor((goal.lineX or 0) * 2 + 0.5),
+			math.floor((goal.z or 0) * 2 + 0.5),
+			math.floor((goal.halfWidth or 0) * 2 + 0.5),
+			math.floor((goal.height or 0) * 2 + 0.5),
+			attack_side or 0,
+			math.floor(gtop * 5 + 0.5),
+			math.floor(runtime.gy * 5 + 0.5),
+			header and 1 or 0,
+			math.floor((tonumber(min_launch) or 0) * 100 + 0.5),
+			curve_on,
+			runtime.goal_segs and 1 or 0
+		}, '|')
+	end
+
+	local function select_target(from, speed, family, goal, attack_side, team, use_cache)
+		local pref = target_pref(goal, attack_side, team)
+		local cache_key
+		if use_cache then
+			cache_key = target_cache_key(from, speed, family, pref, goal, attack_side)
+			local hit = target_cache[cache_key]
+			if hit then
+				return hit
+			end
+		end
+		local candidates = build_candidates(goal, pref)
+		local chosen
+		for i = 1, #candidates do
+			local spec = candidates[i]
+			local target = make_target(goal, spec.side, spec.lateral, spec.y)
+			local ok, info = evaluate_candidate(from, target, spec.side, speed, family, goal, attack_side)
+			if ok then
+				chosen = { spec = spec, target = target, info = info }
+				break
+			end
+		end
+		if not chosen then
+			local spec = candidates[1] or { side = pref.side, lateral = pref.lateral, y = pref.y }
+			chosen = { spec = spec, target = make_target(goal, spec.side, spec.lateral, spec.y), info = nil }
+		end
+		if use_cache and cache_key then
+			if target_cache_count >= TARGET_CACHE_LIMIT then
+				table.clear(target_cache)
+				target_cache_count = 0
+			end
+			target_cache[cache_key] = chosen
+			target_cache_count = target_cache_count + 1
+		end
+		return chosen
 	end
 
 	-- Recompute runtime.target/curve_side from the current aim + preview gate.
 	-- Called every frame and right after update_preview_gate so rewrite_preview
-	-- sees the fresh half-corner target on the same preview tick.
-	local function apply_target(goal, attack_side, team)
-		if goal then
-			local okt, target = pcall(build_target, goal, attack_side, team)
-			runtime.target = (okt and typeof(target) == 'Vector3') and target or nil
-		else
+	-- sees the fresh target on the same preview tick. When the aimed corner has
+	-- no angle through the goal frame the picker pulls the target inward on the
+	-- same side (never crosses to the opposite side).
+	local function apply_target(goal, attack_side, team, from, speed, family, use_cache)
+		if not goal then
 			runtime.target = nil
-		end
-		if goal and runtime.target then
-			local dz = runtime.target.Z - goal.z
-			if math.abs(dz) > 0.5 then
-				runtime.curve_side = dz >= 0 and 1 or -1
-			else
-				local okk, keeper_z = pcall(enemy_keeper_z, goal, team)
-				if okk and type(keeper_z) == 'number' then
-					runtime.curve_side = keeper_z >= goal.z and -1 or 1
-				else
-					runtime.curve_side = attack_side
-				end
-			end
-		else
 			runtime.curve_side = nil
+			runtime.target_clearance = nil
+			return
 		end
-	end
-
-	local function speed_cap(rules, family)
-		local top = family.speed[2]
-		if family.shotSpeed and family.shotSpeed[2] > top then
-			top = family.shotSpeed[2]
+		local pref = target_pref(goal, attack_side, team)
+		local pref_target = make_target(goal, pref.side, pref.lateral, pref.y)
+		local from_pos = from
+		if typeof(from_pos) ~= 'Vector3' then
+			from_pos = runtime.ball_pos
 		end
-		return top * 1.08 * (family.header and 1 or 1.05)
-	end
-
-	-- Pure (no Instance calls): safe inside the __namecall wrapper.
-	-- spinY about +Y bends the ball toward the corner side cached in runtime.
-	local function curve_spin(is_header, side_override)
-		if is_header then
-			return 0
+		if typeof(from_pos) ~= 'Vector3' or not (cached.flight and runtime.params) then
+			runtime.target = pref_target
+			runtime.curve_side = pref.side ~= 0 and pref.side or nil
+			runtime.target_clearance = nil
+			return
 		end
-		if CurveOption and not CurveOption.Enabled then
-			return 0
+		local use_family = family
+		local shot_speed_value = speed
+		if type(shot_speed_value) ~= 'number' or shot_speed_value ~= shot_speed_value then
+			local rules = cached.rules
+			if not use_family and rules then
+				use_family = rules.family('Finesse') or rules.family('SideFoot') or rules.family('Power')
+			end
+			if use_family and use_family.speed and rules then
+				shot_speed_value = speed_cap(rules, use_family) - 0.1
+			else
+				shot_speed_value = 90
+			end
 		end
-		local side = side_override or runtime.curve_side
-		local attack = runtime.attack_side
-		if not side or not attack then
-			return 0
+		if shot_speed_value < 6 then
+			shot_speed_value = 6
 		end
-		return -side * attack * CURVE_SPIN
+		local ok, selected = pcall(select_target, from_pos, shot_speed_value, use_family, goal, attack_side, team, use_cache)
+		if ok and type(selected) == 'table' and typeof(selected.target) == 'Vector3' then
+			runtime.target = selected.target
+			local spec = selected.spec
+			runtime.curve_side = (spec and spec.side and spec.side ~= 0) and spec.side or nil
+			runtime.target_clearance = selected.info and selected.info.clearance or nil
+		else
+			runtime.target = pref_target
+			runtime.curve_side = pref.side ~= 0 and pref.side or nil
+			runtime.target_clearance = nil
+		end
 	end
 
 	local function family_airborne(family)
@@ -454,18 +851,7 @@ run(function()
 		if (from.X - goal.lineX) * goal.side > -0.5 then
 			return nil
 		end
-		local cap = speed_cap(cached.rules, family)
-		local speed = cap - 0.1
-		if not use_max then
-			local wanted = type(orig_speed) == 'number' and orig_speed or cap
-			local floor = family.speed[1]
-			if wanted < floor then
-				wanted = floor
-			end
-			if wanted < cap then
-				speed = wanted
-			end
-		end
+		local speed = shot_speed(family, use_max, orig_speed)
 		local spin_y = curve_spin(family.header, side_override)
 		local ok, vel, spin = pcall(cached.flight.solve, from, target, speed, spin_y, 0, params, runtime.gy, MAX_ELEV, family.minLaunch or MIN_ELEV)
 		if not ok or typeof(vel) ~= 'Vector3' or typeof(spin) ~= 'Vector3' then
@@ -516,6 +902,23 @@ run(function()
 			return
 		end
 		local use_max = MaxPower == nil or MaxPower.Enabled
+		-- Re-pick the target for the exact release position and kick family:
+		-- what had an angle while charging must still have one at the strike.
+		if runtime.goal and runtime.attack_side and runtime.team and runtime.preview_on_goal
+			and runtime.preview_side ~= nil and type(runtime.preview_aim_y) == 'number' then
+			local ok_sel, selected = pcall(function()
+				local family = cached.rules and cached.rules.family(family_name)
+				if not family then
+					return nil
+				end
+				local speed = shot_speed(family, use_max, orig_vel.Magnitude)
+				return select_target(from, speed, family, runtime.goal, runtime.attack_side, runtime.team, false)
+			end)
+			if ok_sel and type(selected) == 'table' and typeof(selected.target) == 'Vector3' then
+				runtime.target = selected.target
+				runtime.curve_side = (selected.spec and selected.spec.side and selected.spec.side ~= 0) and selected.spec.side or nil
+			end
+		end
 		local ok, vel, spin, used_target = pcall(build_shot, from, family_name, orig_vel.Magnitude, use_max)
 		if not (ok and typeof(vel) == 'Vector3' and typeof(spin) == 'Vector3') then
 			return
@@ -536,7 +939,7 @@ run(function()
 			-- follow-up ShotFlash/BallView rewrites stay consistent even after
 			-- the preview gate expires or the preview changes.
 			target = used_target or runtime.target,
-			side = runtime.curve_side,
+			side = runtime.curve_side or 0,
 			expires = math.max(type(now) == 'number' and now or t, t) + 1.5
 		}
 	end
@@ -727,7 +1130,22 @@ run(function()
 			if SilentKick and SilentKick.Enabled then
 				pcall(update_preview_gate, strike)
 				if runtime.goal and runtime.attack_side then
-					pcall(apply_target, runtime.goal, runtime.attack_side, runtime.team)
+					local from
+					local preview_speed
+					if type(strike) == 'table' then
+						if typeof(strike.from) == 'Vector3' then
+							from = strike.from
+						end
+						if typeof(strike.vel) == 'Vector3' then
+							preview_speed = strike.vel.Magnitude
+							if preview_speed < 5 then
+								preview_speed = 5
+							elseif preview_speed > 250 then
+								preview_speed = 250
+							end
+						end
+					end
+					pcall(apply_target, runtime.goal, runtime.attack_side, runtime.team, from, preview_speed, nil, true)
 				end
 				pcall(rewrite_preview, strike)
 			end
@@ -762,6 +1180,7 @@ run(function()
 		runtime.has_ball = has_ball(char)
 		runtime.server_offset = workspace:GetServerTimeNow() - os.clock()
 		local ball = workspace:FindFirstChild('Ball')
+		runtime.ball_pos = ball and ball.Position or nil
 		if ball then
 			local gy = ground_y(ball.Position)
 			runtime.gy = gy
@@ -815,10 +1234,32 @@ run(function()
 		runtime.goal = goal
 		runtime.attack_side = attack_side
 		if goal then
-			apply_target(goal, attack_side, team)
+			local goal_key = string.format('%.2f|%.2f|%.2f|%.2f', goal.lineX or 0, goal.z or 0, goal.halfWidth or 0, goal.height or 0)
+			if runtime.goal_key ~= goal_key then
+				runtime.goal_key = goal_key
+				runtime.target = nil
+				runtime.curve_side = nil
+				runtime.target_clearance = nil
+				runtime.goal_segs = nil
+			end
+			if not runtime.goal_segs then
+				runtime.goal_segs = goal_frame_segs(goal)
+			end
+			if runtime.preview_on_goal and runtime.preview_side ~= nil and type(runtime.preview_aim_y) == 'number' then
+				-- While a preview is latched the preview hook owns target
+				-- selection (it has the exact preview ball position/speed).
+				if typeof(runtime.target) ~= 'Vector3' then
+					apply_target(goal, attack_side, team, nil, nil, nil, true)
+				end
+			else
+				apply_target(goal, attack_side, team, nil, nil, nil, true)
+			end
 		else
+			runtime.goal_key = nil
+			runtime.goal_segs = nil
 			runtime.target = nil
 			runtime.curve_side = nil
+			runtime.target_clearance = nil
 			runtime.preview_on_goal = false
 			runtime.preview_mid = false
 			runtime.preview_side = nil
@@ -936,6 +1377,9 @@ run(function()
 	end
 
 	local function current_target()
+		if typeof(runtime.target) == 'Vector3' then
+			return runtime.target
+		end
 		local goal, attack_side, team = enemy_goal()
 		if not goal then
 			return nil
@@ -1043,12 +1487,12 @@ run(function()
 		ExtraText = function()
 			return AimMode and AimMode.Value or 'Auto'
 		end,
-		Tooltip = 'Ragdoll Soccer: rewrites your kick into the enemy goal corner'
+		Tooltip = 'Ragdoll Soccer: rewrites your kick into the enemy goal corner that actually has an angle (if the extreme corner is blocked, pulls inward on the same side)'
 	})
 	AimMode = SilentKick:CreateDropdown({
 		Name = 'Aim',
 		List = {'Auto', 'Top Corner', 'Bottom Corner', 'Center', 'Preview'},
-		Tooltip = 'All modes aim through the preview line crossing (central 35% -> half-corner, toward corner -> tight corner); Preview keeps the original preview line untouched'
+		Tooltip = 'All modes aim through the preview line crossing (central 35% -> half-corner, toward corner -> tight corner), then simulate the shot and pull inward on the same side if the aimed corner would hit the frame; Preview keeps the original preview line untouched'
 	})
 	MaxPower = SilentKick:CreateToggle({
 		Name = 'Max Power',
