@@ -26,6 +26,13 @@ run(function()
 	local original_close = nil
 	local overridden = false
 	local bound = false
+	local last_possessor = nil
+	local own_release_at = nil
+	-- After we pass or shoot, Pickup.KickLock (0.25s) ends while the ball can
+	-- still be inside the slider range. Without this guard the module would
+	-- snatch our own pass back. Ignore the ball until it leaves range or the
+	-- guard expires.
+	local OWN_RELEASE_GUARD = 1.0
 
 	local function resolve_rules()
 		if rules then
@@ -129,10 +136,33 @@ run(function()
 		if distance <= base or distance > reach then
 			return nil
 		end
+		if own_release_at then
+			if distance > reach or (os.clock() - own_release_at) >= OWN_RELEASE_GUARD then
+				own_release_at = nil
+			else
+				return nil
+			end
+		end
 		return reach
 	end
 
 	local function step()
+		local local_player = players_service.LocalPlayer
+		local character = local_player and local_player.Character
+		local ball = workspace:FindFirstChild('Ball')
+		local possessor = ball and ball:GetAttribute('Possessor')
+		if type(possessor) ~= 'number' then
+			possessor = nil
+		end
+		local my_id = character and character:GetAttribute('DribbleId')
+		if possessor ~= nil and type(my_id) == 'number' then
+			if possessor == my_id then
+				own_release_at = nil
+			elseif last_possessor == my_id and possessor == 0 then
+				own_release_at = os.clock()
+			end
+		end
+		last_possessor = possessor
 		local reach = wanted_reach()
 		if reach then
 			apply(reach)
@@ -165,12 +195,16 @@ run(function()
 		Name = 'Long Reach',
 		Function = function(callback)
 			if callback then
+				last_possessor = nil
+				own_release_at = nil
 				resolve_rules()
 				bind()
 				step()
 			else
 				unbind()
 				restore()
+				last_possessor = nil
+				own_release_at = nil
 			end
 		end,
 		ExtraText = function()
