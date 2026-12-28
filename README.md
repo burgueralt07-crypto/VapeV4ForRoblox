@@ -30,12 +30,15 @@ Loads Vape and the `Silent Kick`, `Long Reach` and `Auto Steal` modules on every
 ```luau
 loadstring(game:HttpGet("https://raw.githubusercontent.com/burgueralt07-crypto/VapeV4ForRoblox/main/silent_kick.lua", true))()
 ```
-- `Silent Kick` (Combat): aim-assisted kick families with preview and tolerance slider. Simulates the solved shot against the goal frame capsules (posts, crossbar and corners) and mouth crossing; when the extreme corner has no angle (e.g. right flank aiming at the near corner), it pulls the target inward on the same side you are aiming at until the shot enters, keeping the curve toward that side.
+- `Silent Kick` (Combat): aim-assisted kick families with preview and tolerance slider. Simulates the solved shot against the goal frame capsules (posts, crossbar and corners) and mouth crossing; when the extreme corner has no angle (e.g. right flank aiming at the near corner), it pulls the target inward on the same side you are aiming at until the shot enters, keeping the curve toward that side. Target re-selection and preview solving are throttled far from the goal, and the target marker uses the cheap preferred corner when no preview is active, so running near your own goal no longer solves expensive long-range flights every frame.
+- `Speed` (Blatant, Vape default): slider is now a speed multiplier, `1x` = default speed, `1.5x` = 50% faster, up to `5x`. Works on Ragdoll Soccer's custom `ControllerManager` character (which has no `Humanoid`) by scaling `ControllerManager.BaseMoveSpeed` after the game's movement controller each frame, and on regular Humanoid games by scaling the live `Humanoid.WalkSpeed` across the selected mode.
 - `Long Reach` (Combat): grabs a free ball from further away, slider `Alcance` 2–12 studs (default 6). Temporarily raises the game's client pickup reach while the ball is free and in range, and restores the live default as soon as it is claimed or out of range.
 - `Auto Steal` (Combat): steals an opponent-held ball with the poke/knock (never the tackle), slider `Alcance` 8-16 studs (default 16; the server refuses knocks past ~17 studs). Never moves or turns your character: when the opponent-held ball enters range (and your poke is off cooldown), it fires `MannequinPoke`, briefly scales the limb hitbox just enough for the current gap, and clamps the knock speed to the native poke cap (`Rules.Poke.MaxSpeed`, 26) for the contact window so a sprint-carried ball is not launched at the 90 studs/s server limit; both values restore immediately after.
 
 Module sources:
 - `src/games/universal - base/Combat/SilentKick.lua`
+- `src/games/universal - base/Blatant/Speed.lua`
+- `src/games/universal - base/base.lua`
 - `src/games/universal - base/Combat/LongReach.lua`
 - `src/games/universal - base/Combat/AutoSteal.lua`
 

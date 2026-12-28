@@ -43,6 +43,14 @@ run(function()
 	-- trailing edge (center at line + radius) crosses, so aiming deeper keeps
 	-- steep flank shots from drifting outside the mouth on the way in.
 	local TARGET_X = 1.0
+	-- Long-range shots barely change angle over a few studs of movement, and
+	-- Flight.solve grows expensive with distance (Newton iterations simulate
+	-- the whole flight). Throttle preview re-selection far from the goal so
+	-- running near your own goal never re-solves every frame.
+	local FAR_SELECT_DIST = 70
+	local FAR_SELECT_INTERVAL = 0.15
+	local FAR_SELECT_MOVE_MIN = 4
+	local FAR_SELECT_MOVE_FRAC = 0.08
 	local TARGET_CACHE_LIMIT = 512
 	local target_cache = {}
 	local target_cache_count = 0
@@ -85,6 +93,9 @@ run(function()
 		goal_segs = nil,
 		ball_pos = nil,
 		target_clearance = nil,
+		select_at = -1,
+		select_from = nil,
+		select_sig = nil,
 		server_offset = 0
 	}
 
@@ -1145,7 +1156,49 @@ run(function()
 							end
 						end
 					end
-					pcall(apply_target, runtime.goal, runtime.attack_side, runtime.team, from, preview_speed, nil, true)
+					if runtime.preview_on_goal then
+						local should_select = true
+						local from_pos = from or runtime.ball_pos
+						if typeof(from_pos) == 'Vector3' and cached.flight and runtime.params then
+							local goal = runtime.goal
+							local gx = from_pos.X - goal.lineX
+							local gz = from_pos.Z - goal.z
+							local dist = math.sqrt(gx * gx + gz * gz)
+							if dist > FAR_SELECT_DIST then
+								local now = os.clock()
+								local pref = target_pref(goal, runtime.attack_side, runtime.team)
+								local sig = string.format('%d|%.2f|%.2f|%.2f', pref.side, pref.lateral, pref.low_y, pref.high_y)
+								local last_sig = runtime.select_sig
+								local moved = typeof(runtime.select_from) == 'Vector3' and (from_pos - runtime.select_from).Magnitude or math.huge
+								local elapsed = now - (runtime.select_at or 0)
+								local move_need = math.max(FAR_SELECT_MOVE_MIN, dist * FAR_SELECT_MOVE_FRAC)
+								local sig_changed = last_sig ~= nil and sig ~= last_sig
+								if runtime.select_at and runtime.select_at >= 0 then
+									if elapsed < FAR_SELECT_INTERVAL then
+										should_select = false
+									elseif not sig_changed and moved < move_need and elapsed < 1 then
+										should_select = false
+									end
+								end
+								if should_select then
+									runtime.select_at = now
+									runtime.select_from = from_pos
+									runtime.select_sig = sig
+								end
+							else
+								runtime.select_at = os.clock()
+								runtime.select_from = from_pos
+								runtime.select_sig = nil
+							end
+						end
+						if should_select then
+							pcall(apply_target, runtime.goal, runtime.attack_side, runtime.team, from, preview_speed, nil, true)
+						end
+					else
+						runtime.select_at = -1
+						runtime.select_from = nil
+						runtime.select_sig = nil
+					end
 				end
 				pcall(rewrite_preview, strike)
 			end
@@ -1249,10 +1302,18 @@ run(function()
 				-- While a preview is latched the preview hook owns target
 				-- selection (it has the exact preview ball position/speed).
 				if typeof(runtime.target) ~= 'Vector3' then
-					apply_target(goal, attack_side, team, nil, nil, nil, true)
+					local pref = target_pref(goal, attack_side, team)
+					runtime.target = make_target(goal, pref.side, pref.lateral, pref.y)
+					runtime.curve_side = pref.side ~= 0 and pref.side or nil
+					runtime.target_clearance = nil
 				end
 			else
-				apply_target(goal, attack_side, team, nil, nil, nil, true)
+				-- No preview: only the marker needs a target. Use the cheap
+				-- preferred corner, no flight solving/simulation every frame.
+				local pref = target_pref(goal, attack_side, team)
+				runtime.target = make_target(goal, pref.side, pref.lateral, pref.y)
+				runtime.curve_side = pref.side ~= 0 and pref.side or nil
+				runtime.target_clearance = nil
 			end
 		else
 			runtime.goal_key = nil

@@ -276,23 +276,48 @@ vape.Libraries.auraanims = {
 	}
 }
 
+local function speed_character()
+	local entity = entitylib and entitylib.character
+	if entitylib and entitylib.isAlive and entity and entity.Humanoid and entity.RootPart then
+		return entity
+	end
+	local character = lplr.Character
+	if character then
+		local humanoid = character:FindFirstChildOfClass('Humanoid')
+		local root = character:FindFirstChild('HumanoidRootPart') or character:FindFirstChild('Root') or character.PrimaryPart
+		if humanoid and root then
+			return {Character = character, Humanoid = humanoid, RootPart = root}
+		end
+	end
+end
+
+local function speed_value(options)
+	return (options.SpeedValue or options.Value).Value
+end
+
 local SpeedMethods
 local SpeedMethodList = {'Velocity'}
 SpeedMethods = {
 	Velocity = function(options, moveDirection)
-		local root = entitylib.character.RootPart
-		root.AssemblyLinearVelocity = (moveDirection * options.Value.Value) + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+		local character = speed_character()
+		if not character then return end
+		local root = character.RootPart
+		root.AssemblyLinearVelocity = (moveDirection * speed_value(options)) + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
 	end,
 	Impulse = function(options, moveDirection)
-		local root = entitylib.character.RootPart
-		local diff = ((moveDirection * options.Value.Value) - root.AssemblyLinearVelocity) * Vector3.new(1, 0, 1)
+		local character = speed_character()
+		if not character then return end
+		local root = character.RootPart
+		local diff = ((moveDirection * speed_value(options)) - root.AssemblyLinearVelocity) * Vector3.new(1, 0, 1)
 		if diff.Magnitude > (moveDirection == Vector3.zero and 10 or 2) then
 			root:ApplyImpulse(diff * root.AssemblyMass)
 		end
 	end,
 	CFrame = function(options, moveDirection, dt)
-		local root = entitylib.character.RootPart
-		local dest = (moveDirection * math.max(options.Value.Value - entitylib.character.Humanoid.WalkSpeed, 0) * dt)
+		local character = speed_character()
+		if not character then return end
+		local root = character.RootPart
+		local dest = (moveDirection * math.max(speed_value(options) - character.Humanoid.WalkSpeed, 0) * dt)
 		if options.WallCheck.Enabled then
 			options.rayCheck.FilterDescendantsInstances = {lplr.Character, gameCamera}
 			options.rayCheck.CollisionGroup = root.CollisionGroup
@@ -310,14 +335,20 @@ SpeedMethods = {
 		end
 	end,
 	WalkSpeed = function(options)
-		if not options.WalkSpeed then options.WalkSpeed = entitylib.character.Humanoid.WalkSpeed end
-		entitylib.character.Humanoid.WalkSpeed = options.Value.Value
+		local character = speed_character()
+		if not character then return end
+		if not options.WalkSpeed then options.WalkSpeed = character.Humanoid.WalkSpeed end
+		character.Humanoid.WalkSpeed = speed_value(options)
 	end,
 	Pulse = function(options, moveDirection)
-		local root = entitylib.character.RootPart
-		local dt = math.max(options.Value.Value - entitylib.character.Humanoid.WalkSpeed, 0)
-		dt = dt * (1 - math.min((os.clock() % (options.PulseLength.Value + options.PulseDelay.Value)) / options.PulseLength.Value, 1))
-		root.AssemblyLinearVelocity = (moveDirection * (entitylib.character.Humanoid.WalkSpeed + dt)) + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+		local character = speed_character()
+		if not character then return end
+		local root = character.RootPart
+		local cycle = options.PulseLength.Value + options.PulseDelay.Value
+		if cycle <= 0 then return end
+		local dt = math.max(speed_value(options) - character.Humanoid.WalkSpeed, 0)
+		dt = dt * (1 - math.min((os.clock() % cycle) / math.max(options.PulseLength.Value, 0.001), 1))
+		root.AssemblyLinearVelocity = (moveDirection * (character.Humanoid.WalkSpeed + dt)) + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
 	end
 }
 
